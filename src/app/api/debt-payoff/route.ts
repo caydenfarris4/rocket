@@ -9,9 +9,10 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
   const extraMonthly = Math.max(0, Number(body.extraMonthly) || 0);
   const strategy = body.strategy === "snowball" ? "snowball" : "avalanche";
-  const debts = getDb()
-    .prepare("SELECT id, name, balance, apr, min_payment FROM debts")
-    .all() as DebtInput[];
+  const db = await getDb();
+  const debts = (
+    await db.prepare("SELECT id, name, balance, apr, min_payment FROM debts").all<DebtInput>()
+  ).results;
   if (debts.length === 0) {
     return NextResponse.json({ error: "No debts entered yet" }, { status: 400 });
   }

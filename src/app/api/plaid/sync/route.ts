@@ -21,18 +21,19 @@ interface SyncResponse {
   removed: { transaction_id: string }[];
   next_cursor: string;
   has_more: boolean;
-  accounts?: { account_id: string; balances: { current: number | null } }[];
 }
 
 export async function POST() {
   const denied = await requireAuth();
   if (denied) return denied;
-  const db = getDb();
-  const items = db.prepare("SELECT * FROM plaid_items").all() as {
-    id: number;
-    access_token_enc: string;
-    cursor: string | null;
-  }[];
+  const db = await getDb();
+  const items = (
+    await db.prepare("SELECT * FROM plaid_items").all<{
+      id: number;
+      access_token_enc: string;
+      cursor: string | null;
+    }>()
+  ).results;
   if (items.length === 0) {
     return NextResponse.json({ error: "No bank connections yet" }, { status: 400 });
   }
@@ -41,7 +42,7 @@ export async function POST() {
   let removed = 0;
   try {
     for (const item of items) {
-      const accessToken = decrypt(item.access_token_enc);
+      const accessToken = await decrypt(item.access_token_enc);
       let cursor = item.cursor ?? undefined;
       let hasMore = true;
       while (hasMore) {
@@ -51,43 +52,50 @@ export async function POST() {
         });
         for (const t of [...data.added, ...data.modified]) {
           if (t.amount <= 0) continue; // skip income/refunds — expenses only
-          const account = db
+          const account = await db
             .prepare("SELECT id FROM accounts WHERE plaid_account_id = ?")
-            .get(t.account_id) as { id: number } | undefined;
+            .bind(t.account_id)
+            .first<{ id: number }>();
           const category = mapPlaidCategory(t.personal_finance_category?.primary);
-          db.prepare(
-            `INSERT INTO expenses (date, amount, merchant, category, bucket, account_id, plaid_txn_id, source)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'plaid')
-             ON CONFLICT(plaid_txn_id) DO UPDATE SET
-               date = excluded.date, amount = excluded.amount, merchant = excluded.merchant`
-          ).run(
-            t.date,
-            t.amount,
-            (t.merchant_name || t.name || "Unknown").slice(0, 200),
-            category,
-            guessBucket(category),
-            account?.id ?? null,
-            t.transaction_id
-          );
+          await db
+            .prepare(
+              `INSERT INTO expenses (date, amount, merchant, category, bucket, account_id, plaid_txn_id, source)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'plaid')
+               ON CONFLICT(plaid_txn_id) DO UPDATE SET
+                 date = excluded.date, amount = excluded.amount, merchant = excluded.merchant`
+            )
+            .bind(
+              t.date,
+              t.amount,
+              (t.merchant_name || t.name || "Unknown").slice(0, 200),
+              category,
+              guessBucket(category),
+              account?.id ?? null,
+              t.transaction_id
+            )
+            .run();
           added++;
         }
         for (const r of data.removed) {
-          db.prepare("DELETE FROM expenses WHERE plaid_txn_id = ?").run(r.transaction_id);
+          await db.prepare("DELETE FROM expenses WHERE plaid_txn_id = ?").bind(r.transaction_id).run();
           removed++;
         }
         cursor = data.next_cursor;
         hasMore = data.has_more;
       }
-      db.prepare("UPDATE plaid_items SET cursor = ? WHERE id = ?").run(cursor, item.id);
+      await db.prepare("UPDATE plaid_items SET cursor = ? WHERE id = ?").bind(cursor ?? null, item.id).run();
 
       // refresh balances
       const bal = await plaidRequest<{
         accounts: { account_id: string; balances: { current: number | null } }[];
       }>("/accounts/get", { access_token: accessToken });
       for (const a of bal.accounts) {
-        db.prepare(
-          "UPDATE accounts SET balance = ?, updated_at = datetime('now') WHERE plaid_account_id = ?"
-        ).run(a.balances.current ?? 0, a.account_id);
+        await db
+          .prepare(
+            "UPDATE accounts SET balance = ?, updated_at = datetime('now') WHERE plaid_account_id = ?"
+          )
+          .bind(a.balances.current ?? 0, a.account_id)
+          .run();
       }
     }
     return NextResponse.json({ ok: true, added, removed });

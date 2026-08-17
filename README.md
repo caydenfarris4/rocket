@@ -1,7 +1,8 @@
 # 🚀 Rocket — your personal finance app
 
-A private, single-user Rocket Money-style app. Everything lives in a local
-SQLite database on your machine — no cloud, no accounts, no telemetry.
+A private, single-user Rocket Money-style app. Runs on Cloudflare Workers with
+a Cloudflare D1 (SQLite) database — or fully locally in dev, where a local D1
+instance is emulated for you automatically.
 
 ## Features
 
@@ -19,7 +20,7 @@ SQLite database on your machine — no cloud, no accounts, no telemetry.
 - **AI Advisor** — chat about *your* data using Claude, Gemini, or GPT — switchable
   per message; only a summary of your finances is sent, never credentials
 
-## Getting started
+## Local development
 
 ```bash
 npm install
@@ -28,13 +29,53 @@ npm run dev
 ```
 
 Open http://localhost:3000. On first launch you'll create a password; after
-that the app is locked behind it.
+that the app is locked behind it. Local data lives in `.wrangler/state/`
+(a miniflare-emulated D1 database).
+
+`npm run preview` builds the real Worker bundle and serves it with
+`wrangler dev` — closest thing to production.
+
+## Deploying to Cloudflare (one-time setup)
+
+The repo is ready for Cloudflare Workers Builds (deploy command:
+`npx wrangler versions upload` — the build step runs automatically via the
+`build.command` in `wrangler.jsonc`). Before the first deploy you must:
+
+1. **Create the D1 database** (from your machine, logged into wrangler):
+
+   ```bash
+   npx wrangler d1 create rocket-db
+   ```
+
+   Paste the `database_id` it prints into `wrangler.jsonc`, commit, and push.
+
+2. **Set the encryption secret** (required):
+
+   ```bash
+   openssl rand -hex 32               # generate a key — save it somewhere safe!
+   npx wrangler secret put APP_ENCRYPTION_KEY
+   ```
+
+3. **Optional secrets** for bank sync and the AI advisor:
+
+   ```bash
+   npx wrangler secret put PLAID_CLIENT_ID
+   npx wrangler secret put PLAID_SECRET
+   npx wrangler secret put ANTHROPIC_API_KEY
+   npx wrangler secret put GEMINI_API_KEY
+   npx wrangler secret put OPENAI_API_KEY
+   ```
+
+   (`PLAID_ENV` is a plain var in `wrangler.jsonc`; flip it to `production`
+   when your Plaid production access is approved.)
+
+The schema creates itself on first request — no migration step needed.
 
 ## Connecting your bank (Plaid)
 
 1. Create a free account at https://dashboard.plaid.com and grab your
    `client_id` and sandbox `secret`.
-2. Put them in `.env.local` (`PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_ENV=sandbox`).
+2. Set them as secrets (above) or in `.env.local` for local dev.
 3. In **Accounts & Banks**, click **Connect a bank**. In sandbox, pick any bank
    and log in with `user_good` / `pass_good`.
 4. Apply for Plaid production access (free for small personal use via their
@@ -46,35 +87,34 @@ transactions (it's what Rocket Money itself uses).
 
 ## AI Advisor
 
-Add any of `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY` to
-`.env.local` and restart. Configure more than one and switch providers in the
-chat UI to compare answers from multiple AI sources.
+Add any of `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY` (secrets in
+prod, `.env.local` in dev). Configure more than one and switch providers in
+the chat UI to compare answers from multiple AI sources.
 
 ## Security model
 
-- **Password lock** — scrypt-hashed password, httpOnly `SameSite=Strict` session
-  cookies, login rate-limited (10 tries / 15 min)
+- **Password lock** — PBKDF2-SHA256 hashed password, httpOnly `SameSite=Strict`
+  session cookies, login rate-limited
 - **Field-level encryption** — Plaid access tokens are AES-256-GCM encrypted at
-  rest; the key comes from `APP_ENCRYPTION_KEY` or an auto-generated
-  `data/.encryption-key` (mode 600)
+  rest with `APP_ENCRYPTION_KEY` (Web Crypto — never stored in plaintext)
 - **Hardened headers** — strict CSP (only Plaid's CDN allowed), `frame-ancestors
   'none'`, `nosniff`, no referrer
-- **Nothing leaves your machine** except calls you explicitly make: Plaid (bank
+- **Nothing leaves your control** except calls you explicitly make: Plaid (bank
   sync) and the AI provider you pick (summary only — never account numbers or tokens)
-- **Local-only data** — the entire `data/` directory is gitignored
 
 ### Don't lose your data — back it up
 
-Everything is in `data/`:
+Your data lives in the `rocket-db` D1 database. Back it up any time with:
 
-| File | What it is |
-|---|---|
-| `data/rocket.db` | all your financial data (SQLite) |
-| `data/.encryption-key` | decryption key for bank tokens (unless you set `APP_ENCRYPTION_KEY`) |
+```bash
+npx wrangler d1 export rocket-db --remote --output backup.sql
+```
 
-Back up the whole `data/` folder somewhere safe (encrypted drive, password
-manager attachment). Restoring = dropping the folder back in place.
+Also keep a copy of your `APP_ENCRYPTION_KEY` — without it, stored Plaid
+tokens can't be decrypted. Restore with
+`npx wrangler d1 execute rocket-db --remote --file backup.sql`.
 
 ## Stack
 
-Next.js 15 (App Router) · TypeScript · Tailwind CSS 4 · better-sqlite3 · Recharts
+Next.js 16 (App Router) · TypeScript · Tailwind CSS 4 · Cloudflare Workers via
+@opennextjs/cloudflare · Cloudflare D1 · Recharts

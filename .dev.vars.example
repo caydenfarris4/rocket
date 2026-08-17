@@ -1,0 +1,9 @@
+# Copy to .dev.vars for local `wrangler dev` / preview runs.
+# (For `next dev`, .env.local is used instead — same variable names.)
+APP_ENCRYPTION_KEY=
+PLAID_CLIENT_ID=
+PLAID_SECRET=
+PLAID_ENV=sandbox
+ANTHROPIC_API_KEY=
+GEMINI_API_KEY=
+OPENAI_API_KEY=

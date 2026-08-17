@@ -1,78 +1,92 @@
-import crypto from "crypto";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { getDb, getSetting, setSetting } from "./db";
-import { sha256 } from "./crypto";
-
+import { sha256, randomHex, hexToBytes, bytesToHex, constantTimeEqual } from "./crypto";
 import { SESSION_COOKIE } from "./auth-constants";
 
 export { SESSION_COOKIE };
 const SESSION_DAYS = 7;
 
-// --- password hashing (scrypt) ---
+// --- password hashing (PBKDF2-SHA256 via Web Crypto — Workers-compatible) ---
 
-export function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16);
-  const hash = crypto.scryptSync(password, salt, 64, { N: 16384, r: 8, p: 1 });
-  return `${salt.toString("hex")}:${hash.toString("hex")}`;
+const PBKDF2_ITERATIONS = 100_000;
+
+async function pbkdf2(password: string, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt: salt as unknown as ArrayBuffer, iterations },
+    keyMaterial,
+    256
+  );
+  return new Uint8Array(bits);
 }
 
-export function verifyPassword(password: string, stored: string): boolean {
-  const [saltHex, hashHex] = stored.split(":");
-  if (!saltHex || !hashHex) return false;
-  const hash = crypto.scryptSync(password, Buffer.from(saltHex, "hex"), 64, {
-    N: 16384,
-    r: 8,
-    p: 1,
-  });
-  const expected = Buffer.from(hashHex, "hex");
-  return hash.length === expected.length && crypto.timingSafeEqual(hash, expected);
+export async function hashPassword(password: string): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const hash = await pbkdf2(password, salt, PBKDF2_ITERATIONS);
+  return `pbkdf2:${PBKDF2_ITERATIONS}:${bytesToHex(salt)}:${bytesToHex(hash)}`;
 }
 
-export function isSetUp(): boolean {
-  return getSetting("password_hash") !== null;
+export async function verifyPassword(password: string, stored: string): Promise<boolean> {
+  const [scheme, iterStr, saltHex, hashHex] = stored.split(":");
+  if (scheme !== "pbkdf2" || !iterStr || !saltHex || !hashHex) return false;
+  const hash = await pbkdf2(password, hexToBytes(saltHex), Number(iterStr));
+  return constantTimeEqual(hash, hexToBytes(hashHex));
 }
 
-export function setPassword(password: string) {
-  setSetting("password_hash", hashPassword(password));
+export async function isSetUp(): Promise<boolean> {
+  return (await getSetting("password_hash")) !== null;
 }
 
-export function checkPassword(password: string): boolean {
-  const stored = getSetting("password_hash");
+export async function setPassword(password: string): Promise<void> {
+  await setSetting("password_hash", await hashPassword(password));
+}
+
+export async function checkPassword(password: string): Promise<boolean> {
+  const stored = await getSetting("password_hash");
   if (!stored) return false;
   return verifyPassword(password, stored);
 }
 
 // --- sessions ---
 
-export function createSession(): string {
-  const token = crypto.randomBytes(32).toString("hex");
+export async function createSession(): Promise<string> {
+  const token = randomHex(32);
   const expires = new Date(Date.now() + SESSION_DAYS * 864e5).toISOString();
-  const db = getDb();
-  db.prepare("DELETE FROM sessions WHERE expires_at < datetime('now')").run();
-  db.prepare("INSERT INTO sessions (token_hash, expires_at) VALUES (?, ?)").run(
-    sha256(token),
-    expires
-  );
+  const db = await getDb();
+  await db.prepare("DELETE FROM sessions WHERE expires_at < datetime('now')").run();
+  await db
+    .prepare("INSERT INTO sessions (token_hash, expires_at) VALUES (?, ?)")
+    .bind(await sha256(token), expires)
+    .run();
   return token;
 }
 
-export function destroySession(token: string) {
-  getDb().prepare("DELETE FROM sessions WHERE token_hash = ?").run(sha256(token));
+export async function destroySession(token: string): Promise<void> {
+  const db = await getDb();
+  await db.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(await sha256(token)).run();
 }
 
-export function isValidSession(token: string | undefined): boolean {
+export async function isValidSession(token: string | undefined): Promise<boolean> {
   if (!token) return false;
-  const row = getDb()
+  const db = await getDb();
+  const row = await db
     .prepare("SELECT id FROM sessions WHERE token_hash = ? AND expires_at > datetime('now')")
-    .get(sha256(token));
+    .bind(await sha256(token))
+    .first();
   return !!row;
 }
 
 export async function requireAuth(): Promise<NextResponse | null> {
   const store = await cookies();
   const token = store.get(SESSION_COOKIE)?.value;
-  if (!isValidSession(token)) {
+  if (!(await isValidSession(token))) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   return null;
@@ -88,7 +102,7 @@ export function sessionCookieOptions(maxAgeSeconds = SESSION_DAYS * 86400) {
   };
 }
 
-// --- simple in-memory rate limiter (login brute-force protection) ---
+// --- simple in-memory rate limiter (per-isolate; login brute-force slowdown) ---
 
 const attempts = new Map<string, { count: number; resetAt: number }>();
 

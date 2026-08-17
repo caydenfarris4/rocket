@@ -34,34 +34,41 @@ export async function POST(req: NextRequest) {
       "/item/public_token/exchange",
       { public_token }
     );
-    const db = getDb();
+    const db = await getDb();
     // access token is stored encrypted (AES-256-GCM) — never in plaintext
-    const info = db
+    await db
       .prepare(
         `INSERT INTO plaid_items (item_id, access_token_enc, institution) VALUES (?, ?, ?)
          ON CONFLICT(item_id) DO UPDATE SET access_token_enc = excluded.access_token_enc`
       )
-      .run(exchanged.item_id, encrypt(exchanged.access_token), String(institution ?? "").slice(0, 200));
+      .bind(exchanged.item_id, await encrypt(exchanged.access_token), String(institution ?? "").slice(0, 200))
+      .run();
+    const itemRow = await db
+      .prepare("SELECT id FROM plaid_items WHERE item_id = ?")
+      .bind(exchanged.item_id)
+      .first<{ id: number }>();
 
     const accountsData = await plaidRequest<{ accounts: PlaidAccount[] }>("/accounts/get", {
       access_token: exchanged.access_token,
     });
-    const upsert = db.prepare(
-      `INSERT INTO accounts (name, type, institution, balance, mask, plaid_item_id, plaid_account_id, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
-       ON CONFLICT(plaid_account_id) DO UPDATE SET
-         balance = excluded.balance, updated_at = datetime('now')`
-    );
     for (const a of accountsData.accounts) {
-      upsert.run(
-        a.official_name || a.name,
-        mapType(a.type, a.subtype),
-        String(institution ?? "").slice(0, 200),
-        a.balances.current ?? a.balances.available ?? 0,
-        a.mask,
-        info.lastInsertRowid,
-        a.account_id
-      );
+      await db
+        .prepare(
+          `INSERT INTO accounts (name, type, institution, balance, mask, plaid_item_id, plaid_account_id, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+           ON CONFLICT(plaid_account_id) DO UPDATE SET
+             balance = excluded.balance, updated_at = datetime('now')`
+        )
+        .bind(
+          a.official_name || a.name,
+          mapType(a.type, a.subtype),
+          String(institution ?? "").slice(0, 200),
+          a.balances.current ?? a.balances.available ?? 0,
+          a.mask,
+          itemRow?.id ?? null,
+          a.account_id
+        )
+        .run();
     }
     return NextResponse.json({ ok: true, accounts: accountsData.accounts.length });
   } catch (e) {

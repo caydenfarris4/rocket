@@ -1,7 +1,11 @@
 import type { NextConfig } from "next";
+import { initOpenNextCloudflareForDev } from "@opennextjs/cloudflare";
+
+// Provides local Cloudflare bindings (D1 via miniflare) during `next dev`.
+initOpenNextCloudflareForDev();
 
 // Security headers. The CSP allows Plaid Link (cdn.plaid.com) and nothing
-// else external — all data stays local except calls you explicitly make.
+// else external — all data stays private except calls you explicitly make.
 const csp = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.plaid.com",
@@ -17,7 +21,6 @@ const csp = [
 ].join("; ");
 
 const nextConfig: NextConfig = {
-  serverExternalPackages: ["better-sqlite3"],
   async headers() {
     return [
       {

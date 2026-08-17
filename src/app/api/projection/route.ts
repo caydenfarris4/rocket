@@ -10,16 +10,20 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
   const years = Math.min(60, Math.max(1, Number(body.years) || 30));
   const extraMonthlySavings = Math.max(0, Number(body.extraMonthlySavings) || 0);
-  const db = getDb();
-  const assets = db
-    .prepare(
-      "SELECT id, name, type, value, annual_growth_pct, monthly_contribution, employer_match_monthly FROM assets"
-    )
-    .all() as AssetInput[];
-  const income = db.prepare("SELECT amount, frequency FROM income_streams").all() as {
-    amount: number;
-    frequency: string;
-  }[];
+  const db = await getDb();
+  const assets = (
+    await db
+      .prepare(
+        "SELECT id, name, type, value, annual_growth_pct, monthly_contribution, employer_match_monthly FROM assets"
+      )
+      .all<AssetInput>()
+  ).results;
+  const income = (
+    await db.prepare("SELECT amount, frequency FROM income_streams").all<{
+      amount: number;
+      frequency: string;
+    }>()
+  ).results;
   const monthlyIncome = income.reduce((s, i) => s + monthlyAmount(i.amount, i.frequency), 0);
   const result = wealthProjection(assets, years, extraMonthlySavings);
   return NextResponse.json({

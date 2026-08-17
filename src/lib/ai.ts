@@ -20,37 +20,45 @@ export function availableProviders(): Provider[] {
   return out;
 }
 
-export function buildFinancialContext(): string {
-  const db = getDb();
-  const accounts = db
-    .prepare("SELECT name, type, institution, balance FROM accounts ORDER BY balance DESC")
-    .all();
-  const debts = db.prepare("SELECT name, balance, apr, min_payment, kind FROM debts").all();
-  const assets = db
-    .prepare(
-      "SELECT name, type, value, annual_growth_pct, monthly_contribution, employer_match_monthly FROM assets"
-    )
-    .all();
-  const income = db.prepare("SELECT name, amount, frequency, type FROM income_streams").all();
-  const budget = db
+export async function buildFinancialContext(): Promise<string> {
+  const db = await getDb();
+  const accounts = (
+    await db.prepare("SELECT name, type, institution, balance FROM accounts ORDER BY balance DESC").all()
+  ).results;
+  const debts = (await db.prepare("SELECT name, balance, apr, min_payment, kind FROM debts").all())
+    .results;
+  const assets = (
+    await db
+      .prepare(
+        "SELECT name, type, value, annual_growth_pct, monthly_contribution, employer_match_monthly FROM assets"
+      )
+      .all()
+  ).results;
+  const income = (await db.prepare("SELECT name, amount, frequency, type FROM income_streams").all())
+    .results;
+  const budget = await db
     .prepare(
       "SELECT name, monthly_income, needs_pct, wants_pct, savings_pct FROM budgets WHERE is_active = 1"
     )
-    .get();
-  const spendByCategory = db
-    .prepare(
-      `SELECT category, bucket, ROUND(SUM(amount), 2) AS total, COUNT(*) AS n
-       FROM expenses WHERE date >= date('now', '-90 days')
-       GROUP BY category, bucket ORDER BY total DESC`
-    )
-    .all();
-  const monthlySpend = db
-    .prepare(
-      `SELECT strftime('%Y-%m', date) AS month, bucket, ROUND(SUM(amount), 2) AS total
-       FROM expenses WHERE date >= date('now', '-6 months')
-       GROUP BY month, bucket ORDER BY month`
-    )
-    .all();
+    .first();
+  const spendByCategory = (
+    await db
+      .prepare(
+        `SELECT category, bucket, ROUND(SUM(amount), 2) AS total, COUNT(*) AS n
+         FROM expenses WHERE date >= date('now', '-90 days')
+         GROUP BY category, bucket ORDER BY total DESC`
+      )
+      .all()
+  ).results;
+  const monthlySpend = (
+    await db
+      .prepare(
+        `SELECT strftime('%Y-%m', date) AS month, bucket, ROUND(SUM(amount), 2) AS total
+         FROM expenses WHERE date >= date('now', '-6 months')
+         GROUP BY month, bucket ORDER BY month`
+      )
+      .all()
+  ).results;
 
   return [
     "You are a personal finance assistant inside the user's private finance app (a personal Rocket Money-style app).",
@@ -69,7 +77,7 @@ export function buildFinancialContext(): string {
 }
 
 export async function chat(provider: Provider, messages: ChatMessage[]): Promise<string> {
-  const system = buildFinancialContext();
+  const system = await buildFinancialContext();
   switch (provider) {
     case "claude":
       return chatClaude(system, messages);

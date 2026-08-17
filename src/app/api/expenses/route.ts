@@ -10,14 +10,15 @@ const base = makeCollectionRoute("expenses", expenseSpec, "date DESC, id DESC");
 export async function GET() {
   const denied = await requireAuth();
   if (denied) return denied;
-  const rows = getDb()
+  const db = await getDb();
+  const { results } = await db
     .prepare(
       `SELECT e.*, a.name AS account_name FROM expenses e
        LEFT JOIN accounts a ON a.id = e.account_id
        ORDER BY e.date DESC, e.id DESC LIMIT 1000`
     )
     .all();
-  return NextResponse.json(rows);
+  return NextResponse.json(results);
 }
 
 export async function POST(req: NextRequest) {

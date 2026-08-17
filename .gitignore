@@ -42,3 +42,8 @@ next-env.d.ts
 
 # local database & keys (never commit)
 /data/
+
+# cloudflare build output & local state
+/.open-next/
+/.wrangler/
+.dev.vars

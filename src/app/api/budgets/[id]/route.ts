@@ -11,7 +11,8 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
   if (res.ok) {
     const body = (await res.clone().json()) as { id: number; is_active: number };
     if (body.is_active === 1) {
-      getDb().prepare("UPDATE budgets SET is_active = 0 WHERE id != ?").run(body.id);
+      const db = await getDb();
+      await db.prepare("UPDATE budgets SET is_active = 0 WHERE id != ?").bind(body.id).run();
     }
   }
   return NextResponse.json(await res.json(), { status: res.status });

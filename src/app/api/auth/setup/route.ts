@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { isSetUp, setPassword, createSession, sessionCookieOptions, SESSION_COOKIE } from "@/lib/auth";
 
 export async function POST(req: NextRequest) {
-  if (isSetUp()) {
+  if (await isSetUp()) {
     return NextResponse.json({ error: "Already set up" }, { status: 400 });
   }
   const { password } = await req.json().catch(() => ({}));
@@ -12,8 +12,8 @@ export async function POST(req: NextRequest) {
       { status: 400 }
     );
   }
-  setPassword(password);
-  const token = createSession();
+  await setPassword(password);
+  const token = await createSession();
   const res = NextResponse.json({ ok: true });
   res.cookies.set(SESSION_COOKIE, token, sessionCookieOptions());
   return res;

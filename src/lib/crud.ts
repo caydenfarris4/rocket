@@ -45,8 +45,9 @@ export function makeCollectionRoute(table: string, spec: TableSpec, orderBy = "i
     GET: async () => {
       const denied = await requireAuth();
       if (denied) return denied;
-      const rows = getDb().prepare(`SELECT * FROM ${table} ORDER BY ${orderBy}`).all();
-      return NextResponse.json(rows);
+      const db = await getDb();
+      const { results } = await db.prepare(`SELECT * FROM ${table} ORDER BY ${orderBy}`).all();
+      return NextResponse.json(results);
     },
     POST: async (req: NextRequest) => {
       const denied = await requireAuth();
@@ -57,12 +58,15 @@ export function makeCollectionRoute(table: string, spec: TableSpec, orderBy = "i
       const cols = Object.keys(v.data);
       if (cols.length === 0) return NextResponse.json({ error: "Empty body" }, { status: 400 });
       const placeholders = cols.map(() => "?").join(", ");
-      const info = getDb()
+      const db = await getDb();
+      const info = await db
         .prepare(`INSERT INTO ${table} (${cols.join(", ")}) VALUES (${placeholders})`)
-        .run(...cols.map((c) => v.data[c]));
-      const row = getDb()
+        .bind(...cols.map((c) => v.data[c]))
+        .run();
+      const row = await db
         .prepare(`SELECT * FROM ${table} WHERE id = ?`)
-        .get(info.lastInsertRowid);
+        .bind(info.meta.last_row_id)
+        .first();
       return NextResponse.json(row, { status: 201 });
     },
   };
@@ -81,19 +85,22 @@ export function makeItemRoute(table: string, spec: TableSpec) {
       const cols = Object.keys(v.data);
       if (cols.length === 0) return NextResponse.json({ error: "Empty body" }, { status: 400 });
       const sets = cols.map((c) => `${c} = ?`).join(", ");
-      const info = getDb()
+      const db = await getDb();
+      const info = await db
         .prepare(`UPDATE ${table} SET ${sets} WHERE id = ?`)
-        .run(...cols.map((c) => v.data[c]), Number(id));
-      if (info.changes === 0) return NextResponse.json({ error: "Not found" }, { status: 404 });
-      const row = getDb().prepare(`SELECT * FROM ${table} WHERE id = ?`).get(Number(id));
+        .bind(...cols.map((c) => v.data[c]), Number(id))
+        .run();
+      if (info.meta.changes === 0) return NextResponse.json({ error: "Not found" }, { status: 404 });
+      const row = await db.prepare(`SELECT * FROM ${table} WHERE id = ?`).bind(Number(id)).first();
       return NextResponse.json(row);
     },
     DELETE: async (_req: NextRequest, ctx: Ctx) => {
       const denied = await requireAuth();
       if (denied) return denied;
       const { id } = await ctx.params;
-      const info = getDb().prepare(`DELETE FROM ${table} WHERE id = ?`).run(Number(id));
-      if (info.changes === 0) return NextResponse.json({ error: "Not found" }, { status: 404 });
+      const db = await getDb();
+      const info = await db.prepare(`DELETE FROM ${table} WHERE id = ?`).bind(Number(id)).run();
+      if (info.meta.changes === 0) return NextResponse.json({ error: "Not found" }, { status: 404 });
       return NextResponse.json({ ok: true });
     },
   };

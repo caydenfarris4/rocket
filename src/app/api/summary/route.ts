@@ -6,18 +6,18 @@ import { monthlyAmount } from "@/lib/specs";
 export async function GET() {
   const denied = await requireAuth();
   if (denied) return denied;
-  const db = getDb();
+  const db = await getDb();
 
-  const accounts = db.prepare("SELECT * FROM accounts ORDER BY balance DESC").all() as {
+  const accounts = (await db.prepare("SELECT * FROM accounts ORDER BY balance DESC").all<{
     type: string;
     balance: number;
-  }[];
-  const assets = db.prepare("SELECT * FROM assets").all() as { value: number }[];
-  const debts = db.prepare("SELECT * FROM debts").all() as { balance: number }[];
-  const income = db.prepare("SELECT * FROM income_streams").all() as {
+  }>()).results;
+  const assets = (await db.prepare("SELECT * FROM assets").all<{ value: number }>()).results;
+  const debts = (await db.prepare("SELECT * FROM debts").all<{ balance: number }>()).results;
+  const income = (await db.prepare("SELECT * FROM income_streams").all<{
     amount: number;
     frequency: string;
-  }[];
+  }>()).results;
 
   const accountTotal = accounts.reduce(
     (s, a) => s + (a.type === "credit" || a.type === "loan" ? -a.balance : a.balance),
@@ -27,30 +27,37 @@ export async function GET() {
   const debtTotal = debts.reduce((s, d) => s + d.balance, 0);
   const monthlyIncome = income.reduce((s, i) => s + monthlyAmount(i.amount, i.frequency), 0);
 
-  const spendThisMonth = db
-    .prepare(
-      `SELECT bucket, ROUND(SUM(amount), 2) AS total FROM expenses
-       WHERE strftime('%Y-%m', date) = strftime('%Y-%m', 'now') GROUP BY bucket`
-    )
-    .all();
-  const spendTrend = db
-    .prepare(
-      `SELECT strftime('%Y-%m', date) AS month, ROUND(SUM(amount), 2) AS total
-       FROM expenses WHERE date >= date('now', '-6 months')
-       GROUP BY month ORDER BY month`
-    )
-    .all();
-  const topCategories = db
-    .prepare(
-      `SELECT category, ROUND(SUM(amount), 2) AS total FROM expenses
-       WHERE date >= date('now', '-30 days') GROUP BY category
-       ORDER BY total DESC LIMIT 6`
-    )
-    .all();
-  const recentExpenses = db
-    .prepare("SELECT * FROM expenses ORDER BY date DESC, id DESC LIMIT 8")
-    .all();
-  const activeBudget = db.prepare("SELECT * FROM budgets WHERE is_active = 1").get() ?? null;
+  const spendThisMonth = (
+    await db
+      .prepare(
+        `SELECT bucket, ROUND(SUM(amount), 2) AS total FROM expenses
+         WHERE strftime('%Y-%m', date) = strftime('%Y-%m', 'now') GROUP BY bucket`
+      )
+      .all()
+  ).results;
+  const spendTrend = (
+    await db
+      .prepare(
+        `SELECT strftime('%Y-%m', date) AS month, ROUND(SUM(amount), 2) AS total
+         FROM expenses WHERE date >= date('now', '-6 months')
+         GROUP BY month ORDER BY month`
+      )
+      .all()
+  ).results;
+  const topCategories = (
+    await db
+      .prepare(
+        `SELECT category, ROUND(SUM(amount), 2) AS total FROM expenses
+         WHERE date >= date('now', '-30 days') GROUP BY category
+         ORDER BY total DESC LIMIT 6`
+      )
+      .all()
+  ).results;
+  const recentExpenses = (
+    await db.prepare("SELECT * FROM expenses ORDER BY date DESC, id DESC LIMIT 8").all()
+  ).results;
+  const activeBudget =
+    (await db.prepare("SELECT * FROM budgets WHERE is_active = 1").first()) ?? null;
 
   return NextResponse.json({
     netWorth: Math.round((accountTotal + assetTotal - debtTotal) * 100) / 100,
